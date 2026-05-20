@@ -143,11 +143,11 @@ export async function generateReply(contact, incomingMessage, previousMessages =
 
 // ─── AI Brief — bullet points ─────────────────────────────────────────────────
 export async function generateContactBrief(contact, recentMessages = [], apifyData = null) {
-  const system = `You are briefing an MD. Write ONLY bullet points, max 6.
+  const system = `You are giving the MD a quick summary of a contact's conversation. Write ONLY bullet points, max 4.
 Format: • [point]
-Topics: who they are, likely intent, relationship context, key sensitivity, suggested approach.
+Only include: who this person is (name, role/company if known), then what was discussed message by message from start to finish.
+Keep it short and plain. No analysis, no suggested approach, no sensitivity notes, no corporate language. Just who + what happened in the chat end to end.
 Plain text only — no markdown, no bold.`;
-
   const history = recentMessages.slice(0, 5).map(m => `${m.direction === 'incoming' ? 'THEM' : 'MD'}: ${m.body}`).join('\n');
   const webInfo = apifyData?.length ? `Web:\n${apifyData.slice(0, 3).map(r => `- ${r.title}: ${(r.description || '').slice(0, 80)}`).join('\n')}` : '';
 
@@ -273,25 +273,30 @@ export async function transcribeAudio(audioBuffer) {
   }
 
   try {
-    // Step 1: Upload audio buffer to AssemblyAI
-    // Use node-fetch compatible approach - pass Buffer directly
+    // Step 1: Upload audio buffer — Uint8Array works reliably across all Node versions
+    const uint8 = audioBuffer instanceof Uint8Array ? audioBuffer : new Uint8Array(audioBuffer);
+
     const uploadRes = await fetch('https://api.assemblyai.com/v2/upload', {
       method: 'POST',
       headers: {
         'Authorization': ASSEMBLY_KEY,
-        'Content-Type': 'application/octet-stream',
-        'Content-Length': String(audioBuffer.length)
+        'Content-Type': 'application/octet-stream'
       },
-      body: audioBuffer,
-      duplex: 'half'
+      body: uint8
     });
 
     if (!uploadRes.ok) {
-      console.error('AssemblyAI upload failed:', uploadRes.status);
+      const errText = await uploadRes.text().catch(() => '');
+      console.error('AssemblyAI upload failed:', uploadRes.status, errText.slice(0, 300));
       return '[Voice message — upload failed]';
     }
 
-    const { upload_url } = await uploadRes.json();
+    const uploadJson = await uploadRes.json();
+    const upload_url = uploadJson.upload_url;
+    if (!upload_url) {
+      console.error('AssemblyAI upload returned no URL:', JSON.stringify(uploadJson));
+      return '[Voice message — upload failed, no URL]';
+    }
     console.log('Audio uploaded to AssemblyAI');
 
     // Step 2: Request transcription
@@ -301,43 +306,46 @@ export async function transcribeAudio(audioBuffer) {
         'Authorization': ASSEMBLY_KEY,
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({
-        audio_url: upload_url,
-        language_detection: true
-      })
+      body: JSON.stringify({ audio_url: upload_url, speech_models: ['universal-2'] })
     });
 
     if (!transcriptRes.ok) {
-      console.error('AssemblyAI transcript request failed:', transcriptRes.status);
+      const errText = await transcriptRes.text().catch(() => '');
+      console.error('AssemblyAI transcript request failed:', transcriptRes.status, errText.slice(0, 300));
       return '[Voice message — transcription request failed]';
     }
 
-    const { id } = await transcriptRes.json();
+    const transcriptJson = await transcriptRes.json();
+    const id = transcriptJson.id;
+    if (!id) {
+      console.error('AssemblyAI returned no ID:', JSON.stringify(transcriptJson));
+      return '[Voice message — no transcript ID]';
+    }
     console.log('Transcription started, ID:', id);
 
-    // Step 3: Poll for result (max 30 seconds)
-    for (let i = 0; i < 10; i++) {
-      await new Promise(r => setTimeout(r, 3000));
+    // Step 3: Poll for result (max 60s — 12 x 5s)
+    for (let i = 0; i < 12; i++) {
+      await new Promise(r => setTimeout(r, 5000));
       const pollRes = await fetch('https://api.assemblyai.com/v2/transcript/' + id, {
         headers: { 'Authorization': ASSEMBLY_KEY }
       });
       const pollData = await pollRes.json();
+      console.log('Poll', i + 1, '— status:', pollData.status);
 
       if (pollData.status === 'completed') {
-        const text = pollData.text || '';
+        const text = (pollData.text || '').trim();
         console.log('Transcribed:', text.slice(0, 100));
         return text || '[Voice message — empty transcript]';
       }
       if (pollData.status === 'error') {
         console.error('AssemblyAI error:', pollData.error);
-        return '[Voice message — transcription error]';
+        return '[Voice message — transcription error: ' + (pollData.error || 'unknown') + ']';
       }
-      console.log('Transcription status:', pollData.status, 'attempt', i + 1);
     }
 
     return '[Voice message — transcription timeout]';
   } catch (e) {
-    console.error('transcribeAudio error:', e.message);
+    console.error('transcribeAudio error:', e.message, e.stack);
     return '[Voice message received]';
   }
 }
