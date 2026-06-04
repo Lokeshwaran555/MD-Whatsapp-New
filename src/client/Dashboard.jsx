@@ -167,10 +167,12 @@ function Dashboard({ socket }) {
 
   useEffect(() => {
     if (!socket) return;
-    const onMsg = ({ contact, conversation, message, aiReply }) => {
-      if (contact.category === 'personal') return;
-      setPopupQueue(q => [...q, { contact, conversation, message, aiReply }]);
-      loadPending();
+const onMsg = ({ contact, conversation, message, aiReply }) => {
+  if (contact.category === 'personal') return;
+  setContacts(p => mergeRow(p, { eventType: 'UPDATE', new: contact }));
+  setConversations(p => mergeRow(p, { eventType: 'UPDATE', new: conversation }));
+  setPopupQueue(q => [...q, { contact, conversation, message, aiReply }]);
+  loadPending();
       if (Notification.permission === 'granted') {
         new Notification(contact.name + (contact.tag === 'VVIP' ? ' ★' : ''), { body: message.body, tag: contact.id, icon: '/favicon.ico' });
       } else if (Notification.permission !== 'denied') {
